@@ -1,0 +1,184 @@
+{
+  "name": "International Agricultural Importer Lead Scraper",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "1ad5f1d5-6af3-47fb-ae4d-1123cbd4b0cb",
+      "name": "When clicking Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [-920, 280]
+    },
+    {
+      "parameters": {
+        "jsCode": "const regions = [\n  'Global',\n  'United Arab Emirates',\n  'European Union',\n  'United Kingdom',\n  'United States',\n];\n\nconst categories = [\n  'fresh fruit importer',\n  'fresh vegetable importer',\n  'agricultural products importer',\n];\n\nreturn regions.flatMap((region) =>\n  categories.map((category) => {\n    const location = region === 'Global' ? '' : ` in ${region}`;\n    return {\n      json: {\n        region,\n        category,\n        query: `\"${category}\"${location} contact`,\n      },\n    };\n  }),\n);"
+      },
+      "id": "cf7202db-38f6-4372-bcc9-1fc6fd0e4585",
+      "name": "Build Search Queries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-700, 280]
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent($json.query) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 30000,
+          "allowUnauthorizedCerts": false
+        }
+      },
+      "id": "72833aaf-3bfe-4e77-8f04-1131a6d7fe9d",
+      "name": "Search Importer Directories",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-480, 280]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = [];\nconst inputItems = $input.all();\n\nfor (let searchIndex = 0; searchIndex < inputItems.length; searchIndex++) {\n  const searchItem = inputItems[searchIndex];\n  const html = String(searchItem.json.data ?? searchItem.json.body ?? '');\n  const original = $('Build Search Queries').all()[searchIndex]?.json ?? {};\n  const region = original.region ?? 'Unknown';\n  const category = original.category ?? 'Unknown';\n  const sourceQuery = original.query ?? '';\n  const resultPattern = /<a[^>]*class=\"result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)<\\/a>/gis;\n\n  for (const match of html.matchAll(resultPattern)) {\n    let url = match[1].replaceAll('&amp;', '&');\n    try {\n      const uddg = new URL(url, 'https://duckduckgo.com').searchParams.get('uddg');\n      if (uddg) url = uddg;\n    } catch {}\n\n    const title = match[2].replace(/<[^>]+>/g, '').replace(/&[^;]+;/g, ' ').trim();\n    if (!/^https?:\\/\\//i.test(url)) continue;\n\n    items.push({\n      json: {\n        region,\n        category,\n        companyName: title,\n        website: url,\n        sourceQuery,\n        source: 'DuckDuckGo',\n      },\n    });\n  }\n}\n\nreturn items;"
+      },
+      "id": "9bbd6e71-9ce4-4e7d-b714-1e08ef1d5d1f",
+      "name": "Parse Search Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-260, 280]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.website }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": true,
+              "maxRedirects": 5
+            }
+          }
+        }
+      },
+      "id": "a2b7a3e1-4ec2-4898-bcdb-51fbcb64a5ed",
+      "name": "Read Importer Website",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-40, 280]
+    },
+    {
+      "parameters": {
+        "jsCode": "const emailPattern = /(?:mailto:)?([A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+)/gi;\n\nconst items = [];\nconst websiteResponses = $input.all();\nconst parsedResults = $('Parse Search Results').all();\n\nfor (let resultIndex = 0; resultIndex < websiteResponses.length; resultIndex++) {\n  const response = websiteResponses[resultIndex];\n  const source = parsedResults[resultIndex]?.json ?? {};\n  const html = String(response.json.data ?? response.json.body ?? '');\n  const emails = new Set();\n\n  for (const match of html.matchAll(emailPattern)) {\n    const email = match[1].toLowerCase();\n    if (!email.includes('example.') && !email.includes('sentry.') && !email.includes('wixpress.com')) {\n      emails.add(email);\n    }\n  }\n\n  let domain = '';\n  try {\n    domain = new URL(source.website).hostname.replace(/^www\\./, '');\n  } catch {}\n\n  items.push({\n    json: {\n      companyName: source.companyName,\n      region: source.region,\n      category: source.category,\n      website: source.website,\n      domain,\n      emails: [...emails],\n      source: 'DuckDuckGo + public website',\n      verificationStatus: emails.size > 0 ? 'Public email found' : 'Website found; email not verified',\n      scrapedAt: new Date().toISOString(),\n    },\n  });\n}\n\nreturn items;"
+      },
+      "id": "d4cf801d-07d3-4ec9-b72f-e4c3b52ff4a7",
+      "name": "Extract Public Contacts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [180, 280]
+    },
+    {
+      "parameters": {
+        "jsCode": "const seen = new Set();\nconst unique = [];\n\nfor (const item of $input.all()) {\n  const key = `${item.json.domain}|${item.json.category}|${item.json.region}`.toLowerCase();\n  if (!seen.has(key)) {\n    seen.add(key);\n    unique.push(item);\n  }\n}\n\nreturn unique;"
+      },
+      "id": "5cccd211-9fc4-4f78-9b2e-7d8c3e9a9d66",
+      "name": "Deduplicate Leads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, 280]
+    },
+    {
+      "parameters": {
+        "content": "## International agricultural importer lead scraper\n\nThis workflow searches public web results for fresh fruit, fresh vegetable, and agricultural product importers. It extracts only publicly visible email addresses and marks rows without a public email for manual verification.\n\nBefore use, review each lead and respect applicable privacy, anti-spam, and website terms.",
+        "height": 240,
+        "width": 520
+      },
+      "id": "c6b7f8a7-7afc-4694-bba5-503d302c1c40",
+      "name": "Usage and Compliance",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-920, 40]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "Build Search Queries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Search Queries": {
+      "main": [
+        [
+          {
+            "node": "Search Importer Directories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Importer Directories": {
+      "main": [
+        [
+          {
+            "node": "Parse Search Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Search Results": {
+      "main": [
+        [
+          {
+            "node": "Read Importer Website",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Importer Website": {
+      "main": [
+        [
+          {
+            "node": "Extract Public Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Public Contacts": {
+      "main": [
+        [
+          {
+            "node": "Deduplicate Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}
